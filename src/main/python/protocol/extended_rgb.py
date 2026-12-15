@@ -10,13 +10,16 @@ no LED, such as encoder presses, are absent.
 
 class ExtendedRGBBoard:
 
-    def __init__(self, name, slot_by_matrix, definition_ids=(), keyboard_ids=()):
+    def __init__(self, name, slot_by_matrix, definition_ids=(), keyboard_ids=(), screens=False):
         self.name = name
         self.slot_by_matrix = slot_by_matrix
         # (vendorId, productId) strings as given in the Vial definition.
         self.definition_ids = set(definition_ids)
         # Vial keyboard UIDs, for definitions that carry no USB IDs.
         self.keyboard_ids = set(keyboard_ids)
+        # Whether the firmware also offers configurable screens; see
+        # protocol.screens.
+        self.screens = screens
 
     def matches(self, definition, keyboard_id):
         ids = (definition.get("vendorId"), definition.get("productId"))
@@ -55,6 +58,7 @@ SOFLE_PRO_R2G = ExtendedRGBBoard(
         (9, 2): 56, (9, 3): 57, (9, 4): 58, (9, 5): 59,
     },
     keyboard_ids=[0x824605569CF9EB95],
+    screens=True,
 )
 
 BOARDS = [CORNE_V4, SOFLE_PRO_R2G]

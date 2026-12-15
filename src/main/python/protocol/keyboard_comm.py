@@ -23,6 +23,7 @@ from protocol.dynamic import ProtocolDynamic
 from protocol.extended_rgb import find_board
 from protocol.key_override import ProtocolKeyOverride
 from protocol.macro import ProtocolMacro
+from protocol.screens import ProtocolScreens
 from protocol.tap_dance import ProtocolTapDance
 from unlocker import Unlocker
 from util import MSG_LEN, hid_send
@@ -35,7 +36,8 @@ class ProtocolError(Exception):
     pass
 
 
-class Keyboard(ProtocolMacro, ProtocolDynamic, ProtocolTapDance, ProtocolCombo, ProtocolKeyOverride, ProtocolAltRepeatKey):
+class Keyboard(ProtocolMacro, ProtocolDynamic, ProtocolTapDance, ProtocolCombo, ProtocolKeyOverride, ProtocolAltRepeatKey,
+               ProtocolScreens):
     """ Low-level communication with a vial-enabled keyboard """
 
     def __init__(self, dev, usb_send=hid_send):
@@ -76,6 +78,9 @@ class Keyboard(ProtocolMacro, ProtocolDynamic, ProtocolTapDance, ProtocolCombo, 
         self.extended_rgb_states = 0
         self.extended_rgb_palette_count = 0
         self.extended_rgb_selectors = 0
+        self.screens = False
+        self.screens_caps = None
+        self.screens_settings = None
 
         self.via_protocol = self.vial_protocol = self.keyboard_id = -1
 
@@ -94,6 +99,7 @@ class Keyboard(ProtocolMacro, ProtocolDynamic, ProtocolTapDance, ProtocolCombo, 
         self.reload_persistent_rgb()
         self.reload_rgb()
         self.reload_extended_rgb()
+        self.reload_screens()
         self.reload_settings()
 
         self.reload_dynamic()
