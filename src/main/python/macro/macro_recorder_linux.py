@@ -5,7 +5,11 @@ import os
 from PyQt5 import QtCore
 from PyQt5.QtCore import pyqtSignal, QProcess
 from PyQt5.QtWidgets import QWidget, QVBoxLayout, QPushButton, QApplication
-from fbs_runtime.application_context import is_frozen
+try:
+    from fbs_runtime.application_context import is_frozen
+except ImportError:
+    def is_frozen():
+        return False
 
 from keycodes.keycodes import Keycode
 from macro.macro_key import KeyUp, KeyDown

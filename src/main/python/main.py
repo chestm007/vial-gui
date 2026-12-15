@@ -11,8 +11,24 @@ import traceback
 from PyQt5 import QtWidgets, QtCore
 from PyQt5.QtCore import pyqtSignal
 
-from fbs_runtime.application_context import cached_property
-from fbs_runtime.application_context.PyQt5 import ApplicationContext
+try:
+    from fbs_runtime.application_context import cached_property
+    from fbs_runtime.application_context.PyQt5 import ApplicationContext
+except ImportError:
+    # fbs is only needed for the legacy packaging workflow.  Keep direct
+    # development launches working with modern Python installations.
+    from functools import cached_property
+
+    class ApplicationContext:
+        def __init__(self):
+            self.build_settings = {"app_name": "Vial", "version": "development"}
+            # The legacy fbs context creates the QApplication during setup;
+            # MainWindow is constructed before app.exec_() below.
+            self.app
+
+        def get_resource(self, name):
+            return os.path.abspath(os.path.join(
+                os.path.dirname(__file__), "..", "resources", "base", name))
 
 import sys
 

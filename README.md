@@ -19,12 +19,13 @@ Visit https://get.vial.today/ to download a binary release of Vial.
 
 #### Development
 
-Python 3.6 is recommended (3.6 is the latest version that is officially supported by `fbs`).
+Python 3.9 is recommended for this development fork. The original fbs/PyInstaller
+packaging stack is obsolete, so development runs the application directly.
 
 Install dependencies:
 
 ```
-python3 -m venv venv
+python3.9 -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
 ```
@@ -33,5 +34,5 @@ To launch the application afterwards:
 
 ```
 source venv/bin/activate
-fbs run
+python src/main/python/main.py
 ```
