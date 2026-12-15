@@ -329,6 +329,20 @@ class ProtocolScreens:
                 return False
         return True
 
+    def screens_snapshot(self):
+        """The screen settings as stored in a layout file; images are not included."""
+        return {"version": self.screens_caps.version, "settings": self._screens_raw.hex()}
+
+    def screens_restore(self, data):
+        """Applies and saves settings from a layout file.  Returns False, changing
+        nothing, if they were made for a different settings layout."""
+        raw = bytes.fromhex(data.get("settings", ""))
+        if data.get("version") != self.screens_caps.version or len(raw) != self.screens_caps.settings_size:
+            return False
+        self.screens_apply(ScreensSettings.unpack(self.screens_caps, raw))
+        self.screens_save()
+        return True
+
     def screens_clear_image(self, half):
         self._screens_unlock()
         self.screens_request(SCREENS_IMAGE_CLEAR, bytes((half,)), retries=50)

@@ -18,7 +18,7 @@ from protocol.constants import CMD_VIA_GET_PROTOCOL_VERSION, CMD_VIA_GET_KEYBOAR
     CMD_VIAL_LOCK, CMD_VIAL_CUSTOM, CMD_VIAL_QMK_SETTINGS_QUERY, CMD_VIAL_QMK_SETTINGS_GET, CMD_VIAL_QMK_SETTINGS_SET, \
     CMD_VIAL_QMK_SETTINGS_RESET, BUFFER_FETCH_CHUNK, VIAL_PROTOCOL_QMK_SETTINGS, EXTENDED_RGB_CAPABILITIES, \
     EXTENDED_RGB_GET_PALETTE, EXTENDED_RGB_SET_PALETTE, EXTENDED_RGB_GET_SELECTORS, EXTENDED_RGB_SET_SELECTORS, \
-    EXTENDED_RGB_GET_OPTIONS, EXTENDED_RGB_SAVE
+    EXTENDED_RGB_GET_OPTIONS, EXTENDED_RGB_SET_OPTIONS, EXTENDED_RGB_SAVE
 from protocol.dynamic import ProtocolDynamic
 from protocol.extended_rgb import find_board
 from protocol.key_override import ProtocolKeyOverride
@@ -378,6 +378,47 @@ class Keyboard(ProtocolMacro, ProtocolDynamic, ProtocolTapDance, ProtocolCombo, 
         Unlocker.unlock(self)
         self.extended_rgb_request(EXTENDED_RGB_SAVE)
 
+    def extended_rgb_snapshot(self):
+        """The extended RGB profile as stored in a layout file."""
+        total = self.extended_rgb_selectors
+        selectors = b"".join(self.extended_rgb_get_selectors(offset, min(26, total - offset))
+                             for offset in range(0, total, 26))
+        options = self.extended_rgb_request(EXTENDED_RGB_GET_OPTIONS)
+        return {
+            "layers": self.extended_rgb_layers,
+            "keys": self.extended_rgb_keys,
+            "states": self.extended_rgb_states,
+            "palette": [list(self.extended_rgb_get_palette(index))
+                        for index in range(self.extended_rgb_palette_count)],
+            "selectors": selectors.hex(),
+            "enabled": bool(options[1]),
+            "held_ms": options[2] | (options[3] << 8),
+        }
+
+    def extended_rgb_restore(self, data):
+        """Writes and saves a profile from a layout file.  Returns False, changing
+        nothing, if it was made for a different layer or key count."""
+        shape = (self.extended_rgb_layers, self.extended_rgb_keys, self.extended_rgb_states)
+        selectors = bytes.fromhex(data.get("selectors", ""))
+        if (data.get("layers"), data.get("keys"), data.get("states")) != shape \
+                or len(data.get("palette", [])) != self.extended_rgb_palette_count \
+                or len(selectors) != self.extended_rgb_selectors:
+            return False
+        Unlocker.unlock(self)
+        for index, color in enumerate(data["palette"]):
+            self.extended_rgb_request(EXTENDED_RGB_SET_PALETTE, bytes((index, *color)))
+        for offset in range(0, len(selectors), 26):
+            chunk = selectors[offset:offset + 26]
+            self.extended_rgb_request(EXTENDED_RGB_SET_SELECTORS, struct.pack("<HB", offset, len(chunk)) + chunk)
+        enabled = 1 if data.get("enabled", True) else 0
+        held_ms = int(data.get("held_ms", self.extended_rgb_held_ms))
+        # The firmware reads the options from bytes 4-6; byte 3 is unused.
+        self.extended_rgb_request(EXTENDED_RGB_SET_OPTIONS, struct.pack("<BBH", 0, enabled, held_ms))
+        self.extended_rgb_request(EXTENDED_RGB_SAVE)
+        self.extended_rgb_enabled = bool(enabled)
+        self.extended_rgb_held_ms = held_ms
+        return True
+
     def reload_settings(self):
         self.settings = dict()
         self.supported_settings = set()
@@ -497,6 +538,10 @@ class Keyboard(ProtocolMacro, ProtocolDynamic, ProtocolTapDance, ProtocolCombo, 
         data["key_override"] = self.save_key_override()
         data["alt_repeat_key"] = self.save_alt_repeat_key()
         data["settings"] = self.settings
+        if self.extended_rgb:
+            data["extended_rgb"] = self.extended_rgb_snapshot()
+        if self.screens:
+            data["screens"] = self.screens_snapshot()
 
         return json.dumps(data).encode("utf-8")
 
@@ -532,6 +577,13 @@ class Keyboard(ProtocolMacro, ProtocolDynamic, ProtocolTapDance, ProtocolCombo, 
             qsid = int(qsid)
             if QmkSettings.is_qsid_supported(qsid):
                 self.qmk_settings_set(qsid, value)
+
+        # Saved straight away, like the keymap; skipped if the file was made
+        # for different firmware.
+        if self.extended_rgb and "extended_rgb" in data:
+            self.extended_rgb_restore(data["extended_rgb"])
+        if self.screens and "screens" in data:
+            self.screens_restore(data["screens"])
 
     def reset(self):
         self.usb_send(self.dev, struct.pack("B", 0xB))

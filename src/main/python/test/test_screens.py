@@ -264,3 +264,26 @@ def test_editor_edits_widget_list(qtbot):
     editor.text_edits[0].textEdited.emit("Hello")
     assert editor.settings.text[0] == "Hello"
     assert len(FakeDevice.keyboard.applied) == 4
+
+
+class TestScreensLayoutFile(unittest.TestCase):
+
+    @mock.patch("protocol.screens.Unlocker.unlock", return_value=True)
+    def test_snapshot_and_restore(self, _unlock):
+        dev = SimulatedDevice()
+        dev.expect(request(0x20), caps_reply())
+        raw = default_settings().pack()
+        TestScreensProtocol.expect_settings(dev, raw)
+        kb = TestScreensProtocol.keyboard(dev)
+        kb.reload_screens()
+        snapshot = kb.screens_snapshot()
+        self.assertEqual(snapshot, {"version": 1, "settings": raw.hex()})
+
+        wanted = default_settings()
+        wanted.splash_seconds = 0
+        dev.expect(request(0x22, struct.pack("<HB", 0, 1) + bytes((0,))), b"\x00")
+        dev.expect(request(0x23), b"\x00")
+        self.assertTrue(kb.screens_restore({"version": 1, "settings": wanted.pack().hex()}))
+        self.assertFalse(kb.screens_restore({"version": 1, "settings": "00"}))
+        dev.finish()
+        self.assertEqual(kb.screens_settings.splash_seconds, 0)
