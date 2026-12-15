@@ -150,6 +150,8 @@ class ScreenHalfEditor(QGroupBox):
         self.btn_image.clicked.connect(self.on_image)
         self.btn_clear_image = QPushButton(tr("ScreensEditor", "Clear image"))
         self.btn_clear_image.clicked.connect(self.on_clear_image)
+        self.btn_image.setToolTip(tr("ScreensEditor", "Save keeps the image after unplugging."))
+        self.btn_clear_image.setToolTip(tr("ScreensEditor", "Also removes a saved image."))
         image_row.addWidget(self.btn_image)
         image_row.addWidget(self.btn_clear_image)
         grid.addLayout(image_row, 5, 0, 1, 2)
@@ -342,7 +344,7 @@ class ScreensEditor(BasicEditor):
             usb = HALF_NAMES[caps.local_half].lower()
             other = tr("ScreensEditor", "connected") if caps.other_half_connected \
                 else tr("ScreensEditor", "not connected")
-            self.status.setText(tr("ScreensEditor", "Changes show immediately; Save keeps them after unplugging. "
+            self.status.setText(tr("ScreensEditor", "Changes show immediately; Save keeps them, and any image shown, after unplugging. "
                                                     "USB is on the {} half; the other half is {}.").format(usb, other))
             self.splash.setValue(settings.splash_seconds)
             self.accent_follows.setChecked(settings.accent_follows_rgb)
