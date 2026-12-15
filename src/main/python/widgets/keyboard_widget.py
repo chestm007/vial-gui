@@ -23,6 +23,7 @@ class KeyWidget:
         self.tooltip = ""
         self.color = None
         self.mask_color = None
+        self.lighting_color = None
         self.scale = 0
 
         self.rotation_angle = desc.rotation_angle
@@ -195,6 +196,9 @@ class KeyWidget:
 
     def setMaskColor(self, color):
         self.mask_color = color
+
+    def setLightingColor(self, color):
+        self.lighting_color = color
 
     def __repr__(self):
         qualifiers = ["KeyboardWidget"]
@@ -430,6 +434,8 @@ class KeyboardWidget(QWidget):
                 brush = background_pressed_brush
             elif key.on:
                 brush = background_on_brush
+            elif key.lighting_color:
+                brush = QBrush(key.lighting_color.darker(150))
             qp.setBrush(brush)
             qp.drawPath(key.background_draw_path)
 
@@ -440,6 +446,8 @@ class KeyboardWidget(QWidget):
                 brush = foreground_pressed_brush
             elif key.on:
                 brush = foreground_on_brush
+            elif key.lighting_color:
+                brush = QBrush(key.lighting_color)
             qp.setBrush(brush)
             qp.drawPath(key.foreground_draw_path)
 

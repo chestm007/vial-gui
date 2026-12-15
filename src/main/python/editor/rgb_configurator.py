@@ -2,13 +2,17 @@
 from PyQt5 import QtCore
 from PyQt5.QtCore import pyqtSignal, QObject
 from PyQt5.QtGui import QColor
+import copy
+
 from PyQt5.QtWidgets import QWidget, QPushButton, QHBoxLayout, QSizePolicy, QGridLayout, QLabel, QSlider, \
-    QComboBox, QColorDialog, QCheckBox
+    QComboBox, QColorDialog, QCheckBox, QSpinBox
 
 from editor.basic_editor import BasicEditor
+from protocol.extended_rgb import CORNE_V4
 from widgets.clickable_label import ClickableLabel
 from util import tr
 from vial_device import VialKeyboard
+from widgets.keyboard_widget import KeyboardWidget
 
 
 class QmkRgblightEffect:
@@ -379,9 +383,193 @@ class VialRGBHandler(BasicHandler):
         return isinstance(self.device, VialKeyboard) and self.device.keyboard.lighting_vialrgb
 
 
+class ExtendedRGBHandler(BasicHandler):
+    """Editor for the layerled custom per-key RGB profile."""
+
+    # The Corne v4 map, kept for callers that read it from here; the active
+    # board's map comes from protocol.extended_rgb.
+    LED_BY_MATRIX = CORNE_V4.slot_by_matrix
+
+    def __init__(self, container, layout_editor):
+        super().__init__(container)
+        row = container.rowCount()
+
+        self.title = QLabel(tr("RGBConfigurator", "Extended RGB"))
+        container.addWidget(self.title, row, 0, 1, 2)
+
+        container.addWidget(QLabel(tr("RGBConfigurator", "Palette (click a square to edit)")), row + 1, 0)
+        palette_banner = QWidget()
+        palette_layout = QHBoxLayout(palette_banner)
+        palette_layout.setContentsMargins(0, 0, 0, 0)
+        palette_layout.setSpacing(3)
+        self.palette_squares = []
+        for index in range(15):
+            square = ClickableLabel(str(index))
+            square.setFixedSize(30, 30)
+            square.setToolTip("Palette slot {}".format(index))
+            square.clicked.connect(lambda index=index: self.on_palette_square(index))
+            palette_layout.addWidget(square)
+            self.palette_squares.append(square)
+        palette_layout.addStretch()
+        container.addWidget(palette_banner, row + 1, 1)
+
+        self.layer = QSpinBox()
+        self.layer.setRange(0, 5)
+        self.key = QSpinBox()
+        self.key.setRange(0, 45)
+        self.state = QComboBox()
+        self.state.addItems(["up", "down", "held"])
+        self.selector = QComboBox()
+        self.selector.addItem("inherit", 0)
+        for index in range(15):
+            self.selector.addItem(str(index), index + 1)
+        self.layer.valueChanged.connect(self.refresh_preview)
+        self.key.valueChanged.connect(self.refresh_preview)
+        self.state.currentIndexChanged.connect(self.refresh_preview)
+        self.selector.currentIndexChanged.connect(self.update_selector)
+        container.addWidget(QLabel(tr("RGBConfigurator", "Layer")), row + 3, 0)
+        container.addWidget(self.layer, row + 3, 1)
+        self.key_label = QLabel(tr("RGBConfigurator", "Physical key (0-45)"))
+        container.addWidget(self.key_label, row + 4, 0)
+        container.addWidget(self.key, row + 4, 1)
+        container.addWidget(QLabel(tr("RGBConfigurator", "State")), row + 5, 0)
+        container.addWidget(self.state, row + 5, 1)
+        container.addWidget(QLabel(tr("RGBConfigurator", "Palette / inheritance")), row + 6, 0)
+        container.addWidget(self.selector, row + 6, 1)
+
+        self.save = QPushButton(tr("RGBConfigurator", "Save Extended RGB"))
+        self.save.clicked.connect(self.on_save)
+        container.addWidget(self.save, row + 7, 1)
+        self.keyboard_reference = KeyboardWidget(layout_editor)
+        self.keyboard_reference.set_scale(0.8)
+        self.keyboard_reference.clicked.connect(self.on_key_clicked)
+        self.keyboard_reference.deselected.connect(self.on_key_deselected)
+        container.addWidget(self.keyboard_reference, row + 8, 0, 1, 2)
+        self.help = QLabel(tr("RGBConfigurator", "Choose layer, state, and palette, then click a key to apply it."))
+        container.addWidget(self.help, row + 9, 0, 1, 2)
+        self.widgets = [self.title, palette_banner, self.layer, self.key,
+                        self.state, self.selector, self.save, self.keyboard_reference, self.help]
+        self._updating = False
+        self.selected_led = None
+        self.palette_slot = 0
+
+    def valid(self):
+        return isinstance(self.device, VialKeyboard) and self.device.keyboard.extended_rgb
+
+    @property
+    def slot_by_matrix(self):
+        board = getattr(self.keyboard, "extended_rgb_board", None) if self.keyboard else None
+        return board.slot_by_matrix if board is not None else self.LED_BY_MATRIX
+
+    def set_device(self, device):
+        super().set_device(device)
+        if self.valid():
+            # Size the pickers from the firmware; range changes that clamp a
+            # value must not trigger a preview before the key map is ready.
+            last_key = self.keyboard.extended_rgb_keys - 1
+            self._updating = True
+            try:
+                self.layer.setRange(0, self.keyboard.extended_rgb_layers - 1)
+                self.key.setRange(0, last_key)
+            finally:
+                self._updating = False
+            self.key_label.setText(tr("RGBConfigurator", "Physical key (0-{})").format(last_key))
+            # Use copies so the numeric labels do not alter the normal keymap
+            # editor's key descriptors.
+            keys = []
+            for key in self.keyboard.keys:
+                led = self.slot_by_matrix.get((key.row, key.col))
+                if led is None:
+                    continue
+                visual_key = copy.copy(key)
+                keys.append(visual_key)
+            self.keyboard_reference.set_keys(keys, [])
+            for widget in self.keyboard_reference.widgets:
+                led = self.slot_by_matrix.get((widget.desc.row, widget.desc.col))
+                if led is not None:
+                    widget.setText(str(led))
+                    widget.setMaskText("")
+                    widget.setToolTip("Physical key {}".format(led))
+
+    def on_key_clicked(self):
+        key = self.keyboard_reference.active_key
+        if key is None:
+            return
+        led = self.slot_by_matrix.get((key.desc.row, key.desc.col))
+        if led is None:
+            return
+        self.selected_led = led
+        self._updating = True
+        self.key.setValue(led)
+        self._updating = False
+        self.keyboard.extended_rgb_set_selector(self.layer.value(), led, self.state.currentIndex(),
+                                                self.selector.currentData())
+        self.update_from_keyboard()
+
+    def on_key_deselected(self):
+        self.selected_led = None
+
+
+    def update_from_keyboard(self):
+        if not self.valid() or self._updating:
+            return
+        self._updating = True
+        try:
+            palette = [self.keyboard.extended_rgb_get_palette(index) for index in range(15)]
+            for index, square in enumerate(self.palette_squares):
+                color = palette[index]
+                border = "3px solid palette(highlight)" if index == self.palette_slot else "1px solid palette(dark)"
+                square.setStyleSheet("QLabel { background-color: #%02x%02x%02x; border: %s; }" % (*color, border))
+            selector_bytes = b"".join(
+                self.keyboard.extended_rgb_get_selectors(offset, min(26, self.keyboard.extended_rgb_selectors - offset))
+                for offset in range(0, self.keyboard.extended_rgb_selectors, 26)
+            )
+            layer = self.layer.value()
+            state = self.state.currentIndex()
+            for widget in self.keyboard_reference.widgets:
+                led = self.slot_by_matrix.get((widget.desc.row, widget.desc.col))
+                if led is None:
+                    continue
+                index = ((layer * self.keyboard.extended_rgb_keys + led) * self.keyboard.extended_rgb_states) + state
+                selector = (selector_bytes[index // 2] >> 4) if index & 1 else (selector_bytes[index // 2] & 0x0F)
+                search_layer = layer
+                while selector == 0 and search_layer > 0:
+                    search_layer -= 1
+                    index = ((search_layer * self.keyboard.extended_rgb_keys + led) * self.keyboard.extended_rgb_states) + state
+                    selector = (selector_bytes[index // 2] >> 4) if index & 1 else (selector_bytes[index // 2] & 0x0F)
+                color = palette[selector - 1] if selector else palette[0]
+                widget.setLightingColor(QColor(*color))
+            value = self.keyboard.extended_rgb_get_selector(layer, self.key.value(), state)
+            self.selector.setCurrentIndex(value)
+        finally:
+            self._updating = False
+
+    def refresh_preview(self):
+        if not self._updating:
+            self.update_from_keyboard()
+
+    def on_palette_square(self, index):
+        self.palette_slot = index
+        color = self.keyboard.extended_rgb_get_palette(index)
+        color = QColor(*color)
+        color = QColorDialog.getColor(color)
+        if not color.isValid():
+            return
+        self.keyboard.extended_rgb_set_palette(index, (color.red(), color.green(), color.blue()))
+        self.update_from_keyboard()
+
+    def update_selector(self):
+        # Selector changes are intentionally staged only.  Profile writes are
+        # performed exclusively by clicking a key in the layout picker.
+        return
+
+    def on_save(self):
+        self.keyboard.extended_rgb_save()
+
+
 class RGBConfigurator(BasicEditor):
 
-    def __init__(self):
+    def __init__(self, layout_editor):
         super().__init__()
 
         self.addStretch()
@@ -399,7 +587,9 @@ class RGBConfigurator(BasicEditor):
         self.handler_rgblight.update.connect(self.update_from_keyboard)
         self.handler_vialrgb = VialRGBHandler(self.container)
         self.handler_vialrgb.update.connect(self.update_from_keyboard)
-        self.handlers = [self.handler_backlight, self.handler_rgblight, self.handler_vialrgb]
+        self.handler_extended = ExtendedRGBHandler(self.container, layout_editor)
+        self.handler_extended.update.connect(self.update_from_keyboard)
+        self.handlers = [self.handler_backlight, self.handler_rgblight, self.handler_vialrgb, self.handler_extended]
 
         self.addStretch()
         buttons = QHBoxLayout()
@@ -414,8 +604,8 @@ class RGBConfigurator(BasicEditor):
 
     def valid(self):
         return isinstance(self.device, VialKeyboard) and \
-               (self.device.keyboard.lighting_qmk_rgblight or self.device.keyboard.lighting_qmk_backlight
-                or self.device.keyboard.lighting_vialrgb)
+                (self.device.keyboard.lighting_qmk_rgblight or self.device.keyboard.lighting_qmk_backlight
+                 or self.device.keyboard.lighting_vialrgb or self.device.keyboard.extended_rgb)
 
     def block_signals(self):
         for h in self.handlers:

@@ -15,9 +15,12 @@ from protocol.constants import CMD_VIA_GET_PROTOCOL_VERSION, CMD_VIA_GET_KEYBOAR
     QMK_RGBLIGHT_EFFECT, QMK_RGBLIGHT_EFFECT_SPEED, QMK_RGBLIGHT_COLOR, VIALRGB_GET_INFO, VIALRGB_GET_MODE, \
     VIALRGB_GET_SUPPORTED, VIALRGB_SET_MODE, CMD_VIAL_GET_KEYBOARD_ID, CMD_VIAL_GET_SIZE, CMD_VIAL_GET_DEFINITION, \
     CMD_VIAL_GET_ENCODER, CMD_VIAL_SET_ENCODER, CMD_VIAL_GET_UNLOCK_STATUS, CMD_VIAL_UNLOCK_START, CMD_VIAL_UNLOCK_POLL, \
-    CMD_VIAL_LOCK, CMD_VIAL_QMK_SETTINGS_QUERY, CMD_VIAL_QMK_SETTINGS_GET, CMD_VIAL_QMK_SETTINGS_SET, \
-    CMD_VIAL_QMK_SETTINGS_RESET, BUFFER_FETCH_CHUNK, VIAL_PROTOCOL_QMK_SETTINGS
+    CMD_VIAL_LOCK, CMD_VIAL_CUSTOM, CMD_VIAL_QMK_SETTINGS_QUERY, CMD_VIAL_QMK_SETTINGS_GET, CMD_VIAL_QMK_SETTINGS_SET, \
+    CMD_VIAL_QMK_SETTINGS_RESET, BUFFER_FETCH_CHUNK, VIAL_PROTOCOL_QMK_SETTINGS, EXTENDED_RGB_CAPABILITIES, \
+    EXTENDED_RGB_GET_PALETTE, EXTENDED_RGB_SET_PALETTE, EXTENDED_RGB_GET_SELECTORS, EXTENDED_RGB_SET_SELECTORS, \
+    EXTENDED_RGB_GET_OPTIONS, EXTENDED_RGB_SAVE
 from protocol.dynamic import ProtocolDynamic
+from protocol.extended_rgb import find_board
 from protocol.key_override import ProtocolKeyOverride
 from protocol.macro import ProtocolMacro
 from protocol.tap_dance import ProtocolTapDance
@@ -66,6 +69,13 @@ class Keyboard(ProtocolMacro, ProtocolDynamic, ProtocolTapDance, ProtocolCombo, 
         self.rgb_mode = self.rgb_speed = self.rgb_version = self.rgb_maximum_brightness = -1
         self.rgb_hsv = (0, 0, 0)
         self.rgb_supported_effects = set()
+        self.extended_rgb = False
+        self.extended_rgb_board = None
+        self.extended_rgb_layers = 0
+        self.extended_rgb_keys = 0
+        self.extended_rgb_states = 0
+        self.extended_rgb_palette_count = 0
+        self.extended_rgb_selectors = 0
 
         self.via_protocol = self.vial_protocol = self.keyboard_id = -1
 
@@ -83,6 +93,7 @@ class Keyboard(ProtocolMacro, ProtocolDynamic, ProtocolTapDance, ProtocolCombo, 
         self.reload_macros_early()
         self.reload_persistent_rgb()
         self.reload_rgb()
+        self.reload_extended_rgb()
         self.reload_settings()
 
         self.reload_dynamic()
@@ -283,6 +294,83 @@ class Keyboard(ProtocolMacro, ProtocolDynamic, ProtocolTapDance, ProtocolCombo, 
             self.rgb_mode = int.from_bytes(data[0:2], byteorder="little")
             self.rgb_speed = data[2]
             self.rgb_hsv = (data[3], data[4], data[5])
+
+    def extended_rgb_request(self, operation, payload=b""):
+        message = bytes((CMD_VIA_VIAL_PREFIX, CMD_VIAL_CUSTOM, operation)) + bytes(payload)
+        data = self.usb_send(self.dev, message, retries=20)
+        if data[0] == 2:
+            raise ProtocolError("extended RGB request rejected")
+        return data
+
+    def reload_extended_rgb(self):
+        # The extension is intentionally probed only for the boards listed in
+        # protocol.extended_rgb.  Apart from avoiding an unnecessary custom
+        # command on ordinary Vial boards, this keeps simulated keyboard
+        # protocol tests deterministic.
+        self.extended_rgb_board = find_board(self.definition, self.keyboard_id)
+        if self.extended_rgb_board is None:
+            self.extended_rgb = False
+            return
+        try:
+            data = self.extended_rgb_request(EXTENDED_RGB_CAPABILITIES)
+        except (RuntimeError, OSError, ProtocolError):
+            self.extended_rgb = False
+            return
+        if data[1] != 1 or data[2] == 0 or data[3] == 0:
+            self.extended_rgb = False
+            return
+        # A key-count mismatch means the firmware does not match the board's
+        # key-slot map, so clicks would light the wrong keys.
+        if data[3] != len(self.extended_rgb_board.slot_by_matrix):
+            self.extended_rgb = False
+            return
+        self.extended_rgb = True
+        self.extended_rgb_layers = data[2]
+        self.extended_rgb_keys = data[3]
+        self.extended_rgb_states = data[4]
+        self.extended_rgb_palette_count = data[5]
+        self.extended_rgb_selectors = data[6] | (data[7] << 8)
+        options = self.extended_rgb_request(EXTENDED_RGB_GET_OPTIONS)
+        self.extended_rgb_enabled = bool(options[1])
+        self.extended_rgb_held_ms = options[2] | (options[3] << 8)
+
+    def extended_rgb_get_palette(self, index):
+        data = self.extended_rgb_request(EXTENDED_RGB_GET_PALETTE, bytes((index,)))
+        return tuple(data[2:5])
+
+    def extended_rgb_set_palette(self, index, color):
+        Unlocker.unlock(self)
+        self.extended_rgb_request(EXTENDED_RGB_SET_PALETTE, bytes((index, *color)))
+
+    def extended_rgb_selector_index(self, layer, key, state):
+        return ((layer * self.extended_rgb_keys + key) * self.extended_rgb_states) + state
+
+    def extended_rgb_get_selector(self, layer, key, state):
+        index = self.extended_rgb_selector_index(layer, key, state)
+        offset = index // 2
+        data = self.extended_rgb_request(EXTENDED_RGB_GET_SELECTORS, struct.pack("<HB", offset, 1))
+        value = data[2]
+        return value >> 4 if index & 1 else value & 0x0F
+
+    def extended_rgb_get_selectors(self, offset, count):
+        data = self.extended_rgb_request(EXTENDED_RGB_GET_SELECTORS, struct.pack("<HB", offset, count))
+        return bytes(data[2:2 + count])
+
+    def extended_rgb_set_selector(self, layer, key, state, selector):
+        Unlocker.unlock(self)
+        index = self.extended_rgb_selector_index(layer, key, state)
+        offset = index // 2
+        data = self.extended_rgb_request(EXTENDED_RGB_GET_SELECTORS, struct.pack("<HB", offset, 1))
+        value = data[2]
+        if index & 1:
+            value = (value & 0x0F) | (selector << 4)
+        else:
+            value = (value & 0xF0) | selector
+        self.extended_rgb_request(EXTENDED_RGB_SET_SELECTORS, struct.pack("<HB", offset, 1) + bytes((value,)))
+
+    def extended_rgb_save(self):
+        Unlocker.unlock(self)
+        self.extended_rgb_request(EXTENDED_RGB_SAVE)
 
     def reload_settings(self):
         self.settings = dict()
